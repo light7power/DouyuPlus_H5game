@@ -1,5 +1,5 @@
 /* ============================================================================
- * 麻友消消消 · 页面内设置面板 v1
+ * 麻友消消消 · 页面内设置面板 v1.1
  *
  * 模块侧只下发「注入许可」(window.__MJ_CFG.engineOn)，玩法与数值全部在本面板：
  *   localStorage['mj_cfg_v1'] 存盘，改一项即时写回 window.__MJ_ENGINE.cfg，引擎 200ms 轮询热生效。
@@ -15,6 +15,8 @@
         autoMatch: true,
         autoPopup: true,
         autoRevive: false,
+        eatPickup: true,     // 优先吃时钟/闪电等道具牌
+        pickWeekly: true,    // 优先消主播头像牌
         lockTime: false,
         slot: 7,
         interval: 220
@@ -80,15 +82,18 @@
     var root = el('div');
     root.id = 'mj_panel';
     root.innerHTML =
-        '<div class="hd"><div><b>麻友消消消</b> <i>v1.0</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
+        '<div class="hd"><div><b>麻友消消消</b> <i>v1.1</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
         '<div class="bd">' +
         '<div class="sec">状态</div>' +
         '<div class="row"><span>引擎</span><b id="mj_phase">待机</b></div>' +
         '<div class="row"><span>关卡 / 剩余</span><b id="mj_lv">-</b></div>' +
         '<div class="row"><span>收集槽 / 棋盘</span><b id="mj_slot">-</b></div>' +
+        '<div class="row"><span>道具 / 头像牌</span><b id="mj_sp">-</b></div>' +
         '<div class="row"><span>目标</span><b id="mj_goals">-</b></div>' +
         '<div class="sec">流程</div>' +
         '<div class="row"><span>自动消除（挂机核心）</span><div class="sw" data-k="autoMatch"></div></div>' +
+        '<div class="row"><span>优先吃道具（时钟/闪电）</span><div class="sw" data-k="eatPickup"></div></div>' +
+        '<div class="row"><span>优先消主播头像牌</span><div class="sw" data-k="pickWeekly"></div></div>' +
         '<div class="row"><span>自动点结算/领取</span><div class="sw" data-k="autoPopup"></div></div>' +
         '<div class="row"><span>无限复活（次数归零）</span><div class="sw" data-k="autoRevive"></div></div>' +
         '<div class="sec">数值</div>' +
@@ -190,6 +195,7 @@
         if (q('mj_phase')) { q('mj_phase').textContent = stt.phase || '-'; }
         if (q('mj_lv')) { q('mj_lv').textContent = stt.hasSession ? ('第' + stt.level + '关 / ' + stt.remainingSec + 's') : '-'; }
         if (q('mj_slot')) { q('mj_slot').textContent = stt.hasSession ? (stt.slot + ' / ' + stt.board + '张') : '-'; }
+        if (q('mj_sp')) { q('mj_sp').textContent = stt.hasSession ? (stt.special || '-') : '-'; }
         if (q('mj_goals')) { q('mj_goals').textContent = stt.goals || '-'; }
         if (q('mj_log')) {
             var lines = (stt.log || []).slice(-4);

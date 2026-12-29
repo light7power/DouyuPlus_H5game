@@ -1,5 +1,5 @@
 /* ============================================================================
- * 麻友消消消 · 引擎数值层 v1
+ * 麻友消消消 · 引擎数值层 v1.1
  * 目标页：https://chess-res-c.soomigame.com/mjrelease/  （Cocos Creator 3.8.8，斗鱼 H5）
  *
  * 一切结论都来自官方线上包 /mjrelease/assets/main/index.393bb.js 的静态逆向，不是猜字段：
@@ -17,14 +17,25 @@
  *     this.tokenNodes   tokenId → 3D 节点（commitSelection 第二参要它）
  *     canPick() / commitSelection(tokenId, node) / renderStatus() / routeResult(result)
  *
+ * ── 三类牌（v1.1 起按官方 model 表区分，全部有源码依据） ──────────────
+ *   modelTypes = Map(itemId → 类型字符串)，MatchSession 构造时从 model 表灌入：
+ *     "clock"          时钟牌  → select() 走 applyPickup() → timer.add(10) 加 10 秒
+ *     "lightningBolt"  闪电牌  → select() 走 applyPickup() → removeCompleteTriples(1,true) 消一组
+ *     "weekly"         主播头像牌（贴图 cardItems/streamers/）→ select() 走 isWeekly 分支，
+ *                      单张即消耗、不进收集槽、记 weeklyClearCount
+ *   道具牌另有 pickup 标记（tokenId 形如 "关卡:pickup:类型:序号"），通行证钥匙 pickup==="key"。
+ *   ⚠ removeBoardTokens() 内部 `if (token.pickup) return 0`，**跳过 pickup** ——
+ *     所以想清掉道具牌必须走 select()，不能指望批量移除接口。
+ *
  * 因此本层接管的是「官方自己的方法」，不是 DOM 点击：
- *   自动消除   按 itemId 找同组 ≥3 张，逐个调 commitSelection → 走官方 select + 三消动画
+ *   自动消除   优先级：道具牌 → 主播头像牌(weekly) → 普通三消（按 itemId 同组 ≥3 张）
  *   锁时间     实例上包一层 timer.tick() 直接 return false（remainingMsValue 不再递减）
  *   收集槽扩容 collector.capacity 直接改（7 → 12/20，防 collector_full）
- *   一键清场   session.removeBoardTokens(全部非 pickup tokenId) → 官方记目标 → goals_complete
+ *   一键清场   先 select() 吃掉全部道具牌与主播头像牌（走官方 applyPickup / isWeekly），
+ *              再 removeBoardTokens(剩余普通牌) → 官方记目标 → goals_complete
  *   无限复活   result 判负时把 reviveCount 归零，绕开 maxRevives
  *
- * 默认除「自动消除」外全部关闭，值全部由页面面板（localStorage mj_cfg_v1）下发。
+ * 默认除「自动消除 / 吃道具 / 优先头像」外全部关闭，值全部由页面面板（localStorage mj_cfg_v1）下发。
  * ========================================================================== */
 (function () {
     'use strict';
@@ -35,6 +46,8 @@
         autoMatch: true,     // 流程：自动消除（挂机核心）
         autoPopup: true,     // 流程：自动点结算/领取/继续
         autoRevive: false,   // 流程：无限复活
+        eatPickup: true,     // 流程：优先吃掉时钟/闪电等道具牌（不点就白躺在盘上）
+        pickWeekly: true,    // 流程：优先消主播头像牌（weekly，单张即消并记周任务）
         lockTime: false,     // 数值：锁时间
         slot: 7,             // 数值：收集槽容量
         interval: 220        // 数值：出牌间隔 ms
@@ -139,7 +152,51 @@
         log('收集槽容量 → ' + want);
     }
 
+    /* ---------------- 特殊牌判定（model 表） ---------------- */
+    function modelTypeOf(s, itemId) {
+        try {
+            var mt = s && s.modelTypes;
+            if (!mt || typeof mt.get !== 'function') { return ''; }
+            return mt.get(Math.floor(Number(itemId))) || '';
+        } catch (e) { return ''; }
+    }
+
+    function isWeeklyTile(s, t) {
+        if (!t) { return false; }
+        try { if (typeof s.isWeekly === 'function') { return !!s.isWeekly(t.itemId); } } catch (e) {}
+        return modelTypeOf(s, t.itemId) === 'weekly';
+    }
+
+    // 把棋盘拆成「道具牌 / 主播头像牌 / 普通牌」三堆，供优先级与清场共用
+    function classify(s, board) {
+        var out = { pickup: [], weekly: [], plain: [] };
+        for (var i = 0; i < board.length; i++) {
+            var t = board[i];
+            if (!t) { continue; }
+            if (t.pickup) { out.pickup.push(t); }
+            else if (isWeeklyTile(s, t)) { out.weekly.push(t); }
+            else { out.plain.push(t); }
+        }
+        return out;
+    }
+
     /* ---------------- 自动消除 ---------------- */
+    function pickToken(tid) {
+        var ctl = st.ctl;
+        if (!ctl) { return false; }
+        var node = (ctl.tokenNodes || {})[tid];
+        if (!node) { return false; }
+        try {
+            ctl.commitSelection(tid, node);
+            st.picks++;
+            st.lastPick = Date.now();
+            return true;
+        } catch (e) {
+            log('选牌失败：' + (e && e.message));
+            return false;
+        }
+    }
+
     function autoStep() {
         if (!CFG.engineOn || !CFG.autoMatch) { return; }
         var ctl = st.ctl, s = st.session;
@@ -152,11 +209,31 @@
         var gap = Math.max(80, Math.min(1500, Number(CFG.interval) || 220));
         if (now - st.lastPick < gap) { return; }
 
+        var one = classify(s, snap.board || []);
+        st.pickups = one.pickup.length;
+        st.weeklys = one.weekly.length;
+
+        // 一级：道具牌。点它就走官方 applyPickup —— 时钟 +10 秒、闪电自动消一组、未知类型只移除自身。
+        // 不点的话它们会一直躺在盘上，等于道具全废（v1 的最大问题）。
+        if (CFG.eatPickup) {
+            for (var a = 0; a < one.pickup.length; a++) {
+                if (pickToken(one.pickup[a].tokenId)) { st.phase = '吃道具'; return; }
+            }
+        }
+
+        // 二级：主播头像牌（weekly）。官方 select 走 isWeekly 分支：单张即消耗、不进收集槽、记周任务，
+        // 所以它根本不该等凑够三张 —— v1 当普通牌处理，导致头像牌常常凑不齐就一直不动。
+        if (CFG.pickWeekly) {
+            for (var b = 0; b < one.weekly.length; b++) {
+                if (pickToken(one.weekly[b].tokenId)) { st.phase = '消头像'; return; }
+            }
+        }
+
+        // 三级：普通三消。按 itemId 找同组，能补齐的分组才出手。
         var inCollector = {};
         (snap.collector || []).forEach(function (c) { inCollector[c.itemId] = (inCollector[c.itemId] || 0) + 1; });
         var counts = {}, toks = {};
-        (snap.board || []).forEach(function (t) {
-            if (t.pickup) { return; }             // 时钟/闪电/钥匙牌不参与三消
+        one.plain.forEach(function (t) {
             counts[t.itemId] = (counts[t.itemId] || 0) + 1;
             (toks[t.itemId] = toks[t.itemId] || []).push(t.tokenId);
         });
@@ -170,33 +247,55 @@
             if (score > bestScore) { bestScore = score; bestId = id; }
         }
         if (bestId == null) { return; }
-        var tid = toks[bestId][0];
-        var node = (ctl.tokenNodes || {})[tid];
-        if (!node) { return; }
-        try {
-            ctl.commitSelection(tid, node);
-            st.picks++;
-            st.lastPick = now;
-            st.phase = '自动消除中';
-        } catch (e) {
-            log('选牌失败：' + (e && e.message));
-        }
+        if (pickToken(toks[bestId][0])) { st.phase = '自动消除中'; }
     }
 
-    /* ---------------- 一键清场 ---------------- */
+    /* ---------------- 一键清场（含道具牌与主播头像牌） ---------------- */
     function clearBoard() {
         var ctl = findController();
         var s = ctl && ctl.session;
         if (!s) { return '没有正在进行的关卡'; }
-        var snap = s.snapshot();
-        var ids = (snap.board || []).filter(function (t) { return !t.pickup; }).map(function (t) { return t.tokenId; });
-        if (!ids.length) { return '棋盘已空'; }
-        var removed;
-        try { removed = s.removeBoardTokens(ids); } catch (e) { return '清场失败：' + (e && e.message); }
+        var snap;
+        try { snap = s.snapshot(); } catch (e) { return '读状态失败：' + (e && e.message); }
+        if (!snap) { return '读状态失败'; }
+        if (snap.result) { return '本关已结束：' + snap.result.outcome; }
+
+        var one = classify(s, snap.board || []);
+        var eaten = 0, weekly = 0, removed = [];
+
+        function ended() {
+            try { return !!(s.snapshot() && s.snapshot().result); } catch (e) { return true; }
+        }
+
+        // 1) 道具牌（时钟/闪电/钥匙）：removeBoardTokens 内部 `if (token.pickup) return 0` 会跳过它们，
+        //    必须逐个走 select() → applyPickup()，时钟才真的 +10 秒、闪电才真的消一组。
+        for (var a = 0; a < one.pickup.length; a++) {
+            if (ended()) { break; }
+            try {
+                var rr = s.select(one.pickup[a].tokenId);
+                if (rr && rr.accepted) { eaten++; }
+            } catch (e) { log('吃道具失败：' + (e && e.message)); }
+        }
+
+        // 2) 主播头像牌（weekly）：select() 走 isWeekly 分支，单张即消耗并记 weeklyClearCount
+        for (var b = 0; b < one.weekly.length; b++) {
+            if (ended()) { break; }
+            try {
+                var rw = s.select(one.weekly[b].tokenId);
+                if (rw && rw.accepted) { weekly++; }
+            } catch (e) { log('消头像失败：' + (e && e.message)); }
+        }
+
+        // 3) 剩余普通牌走官方批量移除（内部按 3*floor(n/3) 记 goals.recordMatch 与 noteWeeklyClears）
+        var plainIds = one.plain.map(function (t) { return t.tokenId; });
+        if (plainIds.length) {
+            try { removed = s.removeBoardTokens(plainIds) || []; } catch (e) { log('批量移除失败：' + (e && e.message)); }
+        }
         try { if (ctl.recycleAllTiles) { ctl.recycleAllTiles(); } } catch (e) {}
         try { ctl.renderStatus && ctl.renderStatus(); } catch (e) {}
-        // 棋盘上剩下的零散牌凑不成 3 张，这里对未完成的目标按「剩余数量」补记一次官方 recordMatch，
-        // 然后走官方 finish('goals_complete')，结算弹窗、奖励、上报全部走游戏自己的链路。
+
+        // 4) 棋盘上剩下的零散牌凑不成 3 张，这里对未完成的目标按「剩余数量」补记一次官方 recordMatch，
+        //    然后走官方 finish('goals_complete')，结算弹窗、奖励、上报全部走游戏自己的链路。
         try {
             var goals = s.goals.progress();
             for (var gi = 0; gi < goals.length; gi++) {
@@ -205,12 +304,10 @@
             if (s.goals.complete && !s.resultResolver.settled) { s.finish('goals_complete'); }
         } catch (e) { log('补记目标失败：' + (e && e.message)); }
         try { ctl.renderStatus && ctl.renderStatus(); } catch (e) {}
-        var after = s.snapshot();
-        if (after.result) {
-            try { ctl.routeResult && ctl.routeResult(after.result); } catch (e) {}
-        }
+        try { var after = s.snapshot(); if (after && after.result) { ctl.routeResult && ctl.routeResult(after.result); } } catch (e) {}
+
         st.clears++;
-        var txt = '清场 ' + removed.length + ' 张';
+        var txt = '清场：道具 ' + eaten + ' / 头像 ' + weekly + ' / 普通 ' + removed.length + ' 张';
         log(txt);
         return txt;
     }
@@ -345,6 +442,10 @@
             remainingSec: snap ? Math.ceil(snap.remainingMs / 1000) : 0,
             slot: snap ? snap.collector.length + '/' + (s.collector.capacity || 7) : '-',
             board: snap ? snap.board.length : 0,
+            special: (snap && s) ? (function () {
+                var one = classify(s, snap.board || []);
+                return '道具' + one.pickup.length + ' 头像' + one.weekly.length;
+            })() : '-',
             goals: snap ? snap.goals.map(function (g) { return g.id + ':' + g.collected + '/' + g.count; }).join(' ') : '',
             picks: st.picks,
             clears: st.clears,
@@ -362,8 +463,21 @@
         st.session = ctl.session || null;
         if (!st.session) { log('找到控制器但 session 为空（还在发牌）'); return status(); }
         if (!window.cc) { try { window.cc = st.cc; } catch (e) {} }
+        var types = [];
+        try {
+            var mt = st.session.modelTypes;
+            if (mt && typeof mt.forEach === 'function') {
+                mt.forEach(function (v, k) { if (types.length < 8) { types.push(k + '=' + v); } });
+            }
+        } catch (e) {}
+        var one = classify(st.session, st.session.board || []);
         log('探测成功：level=' + (st.session.level && st.session.level.levelId) +
-            ' cap=' + st.session.collector.capacity + ' board=' + st.session.board.length);
+            ' cap=' + st.session.collector.capacity + ' board=' + st.session.board.length +
+            ' 道具' + one.pickup.length + ' 头像' + one.weekly.length);
+        log('modelTypes 抽样：' + (types.length ? types.join(' ') : '未取到（session.modelTypes 为空）'));
+        log('道具牌类型：' + one.pickup.slice(0, 4).map(function (t) {
+            return t.itemId + '=' + (modelTypeOf(st.session, t.itemId) || '?') + '(' + (t.pickup || '-') + ')';
+        }).join(' ') + (one.pickup.length ? '' : ' 无'));
         return status();
     }
 

@@ -59,9 +59,17 @@
   - 游戏是 Cocos Creator 3.8.8 的 canvas 三消，页面几乎没有可点 DOM，所以不写 DOM 状态机，
     直接接管官方运行时 `MatchSession / MatchTimer / MatchCollector / MatchGoal / Match3DController`
     （类与方法取自官方包 `assets/main/index.393bb.js`，1.2MB 未混淆）；
-  - 自动消除（收集槽已有同名牌 + 棋盘剩余 ≥3 才出手）、自动点结算弹窗、自动复活、锁时间、
-    收集槽扩容（7 / 10 / 12 / 20）、一键清场；
-  - 面板在游戏页右侧，收起为「消消消设置」胶囊；配置存 `localStorage["mj_cfg_v1"]`，数值默认全关。
+  - 自动消除按**三级优先级**出手（v1.1 起）：
+    ① 道具牌（时钟 `clock` / 闪电 `lightningBolt`）—— 点它就是官方 `applyPickup()`，时钟 +10 秒、闪电自动消一组，
+    不吃掉就一直躺在盘上，道具等于全废；
+    ② 主播头像牌（`weekly`，贴图路径 `cardItems/streamers/`）—— 官方 `select()` 的 `isWeekly()` 分支单张即消耗、
+    不进收集槽并记周任务，因此不等三张；
+    ③ 普通三消（收集槽已有同名牌 + 棋盘剩余 ≥3 才出手）；
+  - 自动点结算弹窗、自动复活、锁时间、收集槽扩容（7 / 10 / 12 / 20）；
+  - 一键清场**包含特殊牌**：逐个 `select()` 吃掉道具牌与头像牌（官方 `removeBoardTokens` 内部
+    `if (token.pickup) return 0` 会跳过道具牌，只批量移除普通牌是清不干净的），再走官方 `finish("goals_complete")` 结算；
+  - 面板在游戏页右侧，收起为「消消消设置」胶囊；配置存 `localStorage["mj_cfg_v1"]`，数值默认全关，
+    两个流程开关「优先吃道具」「优先消主播头像牌」默认可关。
 
 ---
 
@@ -115,7 +123,7 @@ cd DouyuPlus
 
 ## 本 fork 的改动（相对上游 `ff7f7ba`）
 
-版本线：`1.0.5` → `1.0.13`（versionCode 8 → 14），四个版本各自可独立安装验证。
+版本线：`1.0.5` → `1.0.14`（versionCode 8 → 15），五个版本各自可独立安装验证。
 
 | 版本 | 内容 |
 | --- | --- |
@@ -124,6 +132,7 @@ cd DouyuPlus
 | 1.0.11 | 《麻友消消消》：静态逆向 `assets/main/index.393bb.js`（1.2MB，未混淆）后接管官方运行时 `MatchSession / MatchTimer / MatchCollector / MatchGoal / Match3DController`，面板 + 引擎 v1 |
 | 1.0.12 | 补齐 WebView 加载入口（`loadUrl` 三签名、`loadDataWithBaseURL`、`onPageFinished` 兜底）＋设置页「注入诊断」 |
 | 1.0.13 | **跨域 iframe 网络层注入**：拦截 `mjrelease/index.html` 文档请求，把脚本内联进 `</body>` 前再以 `WebResourceResponse` 返回 |
+| 1.0.14 | 《麻友消消消》引擎 v1.1：三级优先级（道具牌 → 主播头像牌 `weekly` → 普通三消）；一键清场改为逐个 `select()` 吃道具/头像牌再批量移普通牌，面板新增两个流程开关与「道具 / 头像牌」状态行 |
 
 技术要点：
 
