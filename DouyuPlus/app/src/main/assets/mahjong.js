@@ -40,21 +40,24 @@
     }
 
     var CSS = [
-        '#mj_panel{position:fixed;right:6px;top:96px;width:236px;z-index:2147483000;',
+        // 面板：固定宽 + 高度自适应（内容超出时 .bd 内部滚动，不再被屏幕底裁掉）
+        '#mj_panel{position:fixed;left:auto;right:6px;top:96px;width:236px;max-width:calc(100vw - 12px);z-index:2147483000;',
+        'display:flex;flex-direction:column;max-height:calc(100vh - 104px);',
         'font:12px/1.5 -apple-system,"PingFang SC",sans-serif;color:#e9edf5;',
         'background:linear-gradient(180deg,rgba(23,26,38,.96),rgba(17,19,29,.97));',
         'border:1px solid rgba(255,255,255,.12);border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.45);',
         'backdrop-filter:blur(8px);overflow:hidden;}',
-        '#mj_panel .hd{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;',
-        'background:rgba(255,255,255,.05);cursor:move;user-select:none;}',
+        '#mj_panel .hd{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:8px 10px;',
+        'background:rgba(255,255,255,.05);cursor:move;user-select:none;touch-action:none;}',
         '#mj_panel .hd b{font-size:12.5px;letter-spacing:.5px}',
         '#mj_panel .hd i{font-style:normal;color:#8d97ab;font-size:11px}',
         '#mj_panel .hd a{color:#9aa4b8;text-decoration:none;font-size:15px;padding:0 3px}',
-        '#mj_panel .bd{padding:6px 10px 9px}',
+        '#mj_panel .bd{flex:1 1 auto;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:6px 10px 9px}',
         '#mj_panel .sec{margin:7px 0 3px;color:#7f8aa3;font-size:10.5px;letter-spacing:1px}',
         '#mj_panel .row{display:flex;align-items:center;justify-content:space-between;padding:3.5px 0;gap:6px}',
         '#mj_panel .row span{color:#ccd5e4;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
-        '#mj_panel .row b{color:#ffb056;font-weight:600}',
+        '#mj_panel .row b{color:#ffb056;font-weight:600;max-width:62%;text-align:right;',
+        'overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
         '#mj_panel .sw{flex:0 0 34px;width:34px;height:18px;border-radius:9px;background:#39404f;position:relative;cursor:pointer;transition:.15s}',
         '#mj_panel .sw.on{background:#ff7a45}',
         '#mj_panel .sw:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}',
@@ -67,9 +70,10 @@
         '#mj_panel .btns button.y{background:linear-gradient(135deg,#7a6bd8,#5a4bc0)}',
         '#mj_panel .log{margin-top:7px;max-height:74px;overflow:auto;color:#7d879b;font-size:10.5px;line-height:1.45;',
         'border-top:1px dashed rgba(255,255,255,.1);padding-top:5px;white-space:pre-wrap}',
-        '#mj_pill{position:fixed;right:8px;top:150px;z-index:2147483000;padding:7px 10px;border-radius:16px;',
+        // 胶囊：同样可拖，避免挡住游戏底部按钮
+        '#mj_pill{position:fixed;left:auto;right:8px;top:150px;z-index:2147483000;padding:7px 10px;border-radius:16px;',
         'font:12px -apple-system,"PingFang SC",sans-serif;color:#fff;background:linear-gradient(135deg,#ff7a45,#ff5c2b);',
-        'box-shadow:0 6px 18px rgba(255,92,43,.45);cursor:pointer;display:none}'
+        'box-shadow:0 6px 18px rgba(255,92,43,.45);cursor:pointer;display:none;touch-action:none;user-select:none}'
     ].join('');
 
     function el(tag, cls, html) {
@@ -128,6 +132,87 @@
         if (!document.getElementById('mj_pill')) { document.body.appendChild(pill); }
     }
 
+    /* ---------------- 拖动与位置记忆 ---------------- */
+    var POS_PANEL = 'mj_pos_v1';
+    var POS_PILL = 'mj_pos_pill_v1';
+    var swallowTap = false;
+
+    function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+    function restorePos(key, node, defW, defRight, defTop) {
+        var vw = window.innerWidth || 360, vh = window.innerHeight || 640;
+        var w = node.offsetWidth || defW;
+        var h = node.offsetHeight || 0;
+        var pos = null;
+        try { pos = JSON.parse(localStorage.getItem(key) || 'null'); } catch (e) {}
+        var left, top;
+        if (pos && typeof pos.left === 'number' && typeof pos.top === 'number') {
+            left = pos.left; top = pos.top;                 // 上次拖到的位置
+        } else {
+            left = vw - w - defRight; top = defTop;         // 默认贴右侧
+        }
+        left = clamp(left, 0, Math.max(0, vw - w));
+        top = clamp(top, 0, Math.max(0, vh - Math.min(h || 60, 60)));
+        node.style.left = left + 'px';
+        node.style.top = top + 'px';
+        node.style.right = 'auto';
+    }
+
+    // 面板高度跟着「拖动后的 top」变，保证底边永远落在视口内，内容超出就内部滚动
+    function fitHeight(node) {
+        if (!node || node.id !== 'mj_panel') { return; }
+        var vh = window.innerHeight || 640;
+        var top = parseFloat(node.style.top) || 0;
+        node.style.maxHeight = Math.max(180, vh - top - 8) + 'px';
+    }
+
+    function savePos(key, node) {
+        try {
+            localStorage.setItem(key, JSON.stringify({
+                left: Math.round(parseFloat(node.style.left) || 0),
+                top: Math.round(parseFloat(node.style.top) || 0)
+            }));
+        } catch (e) {}
+    }
+
+    // 面板拖标题栏、胶囊拖整块；位移超过 6px 才算拖动，拖完紧接的 click 会被吞掉（防误关/误展开）
+    function makeDrag(node, handle, key) {
+        var down = false, moved = false, sx = 0, sy = 0, ox = 0, oy = 0;
+        handle.addEventListener('pointerdown', function (ev) {
+            if (ev.target && ev.target.getAttribute && ev.target.getAttribute('data-x')) { return; }
+            var r = node.getBoundingClientRect();
+            down = true; moved = false;
+            sx = ev.clientX; sy = ev.clientY; ox = r.left; oy = r.top;
+            try { handle.setPointerCapture(ev.pointerId); } catch (e) {}
+        }, true);
+
+        handle.addEventListener('pointermove', function (ev) {
+            if (!down) { return; }
+            var dx = ev.clientX - sx, dy = ev.clientY - sy;
+            if (!moved && (Math.abs(dx) + Math.abs(dy) > 6)) { moved = true; }
+            if (!moved) { return; }
+            var vw = window.innerWidth || 360, vh = window.innerHeight || 640;
+            var w = node.offsetWidth || 60, h = node.offsetHeight || 40;
+            node.style.left = clamp(ox + dx, 0, Math.max(0, vw - w)) + 'px';
+            node.style.right = 'auto';
+            node.style.top = clamp(oy + dy, 0, Math.max(0, vh - Math.min(h, 48))) + 'px';
+            fitHeight(node);
+        }, true);
+
+        function end(ev) {
+            if (!down) { return; }
+            down = false;
+            if (moved) {
+                savePos(key, node);
+                swallowTap = true;
+                setTimeout(function () { swallowTap = false; }, 0);
+                ev.stopPropagation();
+            }
+        }
+        handle.addEventListener('pointerup', end, true);
+        handle.addEventListener('pointercancel', end, true);
+    }
+
     /* ---------------- 交互 ---------------- */
     function paint() {
         root.querySelectorAll('.sw').forEach(function (sw) {
@@ -141,6 +226,7 @@
     }
 
     root.addEventListener('click', function (ev) {
+        if (swallowTap) { swallowTap = false; return; }
         var t = ev.target;
         if (t && t.getAttribute && t.getAttribute('data-x')) {
             root.style.display = 'none';
@@ -180,8 +266,10 @@
     });
 
     pill.addEventListener('click', function () {
+        if (swallowTap) { swallowTap = false; return; }
         pill.style.display = 'none';
-        root.style.display = 'block';
+        root.style.display = 'flex';
+        fitHeight(root);
     });
 
     function refresh() {
@@ -205,7 +293,7 @@
     }
 
     window.__MJ9_REFRESH = refresh;
-    window.__MJ9_PANEL = { show: function () { mount(); root.style.display = 'block'; pill.style.display = 'none'; } };
+    window.__MJ9_PANEL = { show: function () { mount(); root.style.display = 'flex'; fitHeight(root); pill.style.display = 'none'; } };
     window.__MJ = {
         cfg: cfg,
         cmd: function (c) {
@@ -219,6 +307,13 @@
     window.__MJ9_REPAINT = function () { paint(); refresh(); };
 
     mount();
+    restorePos(POS_PANEL, root, 236, 6, 96);
+    restorePos(POS_PILL, pill, 96, 8, 150);
+    makeDrag(root, root.querySelector('.hd') || root, POS_PANEL);
+    makeDrag(pill, pill, POS_PILL);
+    fitHeight(root);
+    window.addEventListener('resize', function () { fitHeight(root); });
+    window.addEventListener('orientationchange', function () { setTimeout(function () { fitHeight(root); }, 300); });
     paint();
     push();
     refresh();
