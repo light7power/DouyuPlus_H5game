@@ -1,6 +1,7 @@
 package io.github.ysl_ovo.douyuplus.views;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.DialogInterface;
@@ -9,6 +10,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Process;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
@@ -18,6 +20,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.CompoundButton;
+import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -29,6 +32,11 @@ import io.github.ysl_ovo.douyuplus.BuildConfig;
 import io.github.ysl_ovo.douyuplus.DouyuPlusConfig;
 import io.github.ysl_ovo.douyuplus.TestRunner;
 import io.github.ysl_ovo.douyuplus.hooks.DanmuMergeHook;
+import io.github.ysl_ovo.douyuplus.hooks.GuardFishHook;
+import io.github.ysl_ovo.douyuplus.hooks.H5ScriptInjector;
+import io.github.ysl_ovo.douyuplus.hooks.MagicKnightHook;
+import io.github.ysl_ovo.douyuplus.hooks.MahjongHook;
+import io.github.ysl_ovo.douyuplus.hooks.WatermelonHook;
 
 /**
  * 斗鱼Plus 现代分组卡片设置弹窗，统一支持浅色与深色模式。
@@ -282,6 +290,257 @@ public final class SettingsDialog {
                 DouyuPlusConfig.KEY_ADD_ONE_NO_CD, true, true, footerHolder, null
         );
 
+        // 分组三点五：斗鱼 H5《魔法骑士》挂机助手
+        LinearLayout mkCard = addSection(activity, body, p, "魔法骑士挂机 (H5 小游戏)");
+        addSwitchItem(
+                activity, mkCard, p,
+                "挂机助手总开关",
+                "打开斗鱼「魔法骑士」活动页时自动注入脚本并弹出悬浮助手面板",
+                DouyuPlusConfig.KEY_MK_ENABLED, DouyuPlusConfig.DEFAULT_MK_ENABLED, false, footerHolder, null
+        );
+        final String[] mkPresetItems = new String[]{
+                "原版 (不改数值)",
+                "轻度 (攻/血 x1.25)",
+                "推荐 (攻/血 x1.4)",
+                "强力 (攻/血 x2.0)"
+        };
+        addChoiceItem(
+                activity, mkCard, p,
+                "加成力度预设",
+                "决定攻击力与生命值的倍率，档位越高越容易被服务端判定异常",
+                getMkPresetText(DouyuPlusConfig.getMagicKnightPreset(activity)),
+                new ChoiceOpener() {
+                    @Override
+                    public void open(final TextView valueTv) {
+                        int current = DouyuPlusConfig.getMagicKnightPreset(activity);
+                        showChoiceDialog(activity, p, "选择加成力度预设", mkPresetItems, current, new OnChoiceSelectedListener() {
+                            @Override
+                            public void onSelected(int which) {
+                                DouyuPlusConfig.setMagicKnightPreset(activity, which);
+                                valueTv.setText(getMkPresetText(which));
+                                Toast.makeText(activity, "已设置为: " + mkPresetItems[which] + "，重进游戏页生效", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                }
+        );
+        addSwitchItem(
+                activity, mkCard, p,
+                "自动走位与避怪",
+                "战斗内自动绕圈走位，与敌人和弹幕保持安全距离",
+                DouyuPlusConfig.KEY_MK_AUTO_MOVE, DouyuPlusConfig.DEFAULT_MK_AUTO_MOVE, false, footerHolder, null
+        );
+        addSliderItem(
+                activity, mkCard, p,
+                "避怪安全半径",
+                "自动走位时与敌人保持的距离，越大越保守（仅自动走位开启时生效）",
+                DouyuPlusConfig.MIN_MK_AVOID_RADIUS,
+                DouyuPlusConfig.MAX_MK_AVOID_RADIUS,
+                20,
+                DouyuPlusConfig.getMagicKnightAvoidRadius(activity),
+                "",
+                new OnIntChangedListener() {
+                    @Override
+                    public void onChanged(int newValue) {
+                        DouyuPlusConfig.setMagicKnightAvoidRadius(activity, newValue);
+                    }
+                }
+        );
+        addSwitchItem(
+                activity, mkCard, p,
+                "自动选卡（技能）",
+                "升级时按「圣光/雷电/火球/飞刀…」优先级自动挑选技能卡",
+                DouyuPlusConfig.KEY_MK_AUTO_SKILL, DouyuPlusConfig.DEFAULT_MK_AUTO_SKILL, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, mkCard, p,
+                "自动开箱与吸掉落",
+                "自动开启结算宝箱，并把远处掉落物吸到身边拾取",
+                DouyuPlusConfig.KEY_MK_AUTO_OPEN_BOX, DouyuPlusConfig.DEFAULT_MK_AUTO_OPEN_BOX, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, mkCard, p,
+                "自动轮换英雄",
+                "每若干局结束后自动更换英雄，避免单一英雄刷太久",
+                DouyuPlusConfig.KEY_MK_AUTO_SWITCH_HERO, DouyuPlusConfig.DEFAULT_MK_AUTO_SWITCH_HERO, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, mkCard, p,
+                "局间节奏控制",
+                "在局与局之间插入停顿与长休息，模拟真人节奏、降低风控概率",
+                DouyuPlusConfig.KEY_MK_PACE, DouyuPlusConfig.DEFAULT_MK_PACE, false, footerHolder, null
+        );
+        addActionItem(
+                activity, mkCard, p,
+                "挂机房间号",
+                "脚本按该房间号的分享链接进入活动页，默认 11921577",
+                DouyuPlusConfig.getMagicKnightRoomId(activity),
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        showMkRoomIdDialog(activity, p);
+                    }
+                }
+        );
+        addActionItem(
+                activity, mkCard, p,
+                "应用配置并重载游戏页",
+                "脚本只在页面加载时读取配置，改完开关点这里让已打开的游戏页重新加载",
+                "重载",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int hit = MagicKnightHook.reloadActiveGamePages();
+                        Toast.makeText(activity,
+                                hit > 0 ? ("已重载 " + hit + " 个游戏页，新配置生效") : "未检测到已打开的游戏页，请先进活动页",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+
+        // 分组三点六：斗鱼 H5《大西瓜》挂机助手
+        LinearLayout wmCard = addSection(activity, body, p, "大西瓜挂机 (H5 小游戏)");
+        addSwitchItem(
+                activity, wmCard, p,
+                "挂机助手总开关",
+                "打开斗鱼「大西瓜」活动页时自动注入脚本并弹出挂机面板",
+                DouyuPlusConfig.KEY_WM_ENABLED, DouyuPlusConfig.DEFAULT_WM_ENABLED, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "自动开跑 / 续局",
+                "不用手动点开始，结算后自动续下一局（脚本的 autoRun）",
+                DouyuPlusConfig.KEY_WM_AUTO_RUN, DouyuPlusConfig.DEFAULT_WM_AUTO_RUN, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "自动喂养",
+                "按设定等级自动把水果喂到目标等级再落子",
+                DouyuPlusConfig.KEY_WM_FEED, DouyuPlusConfig.DEFAULT_WM_FEED, false, footerHolder, null
+        );
+        addSliderItem(
+                activity, wmCard, p,
+                "喂养目标等级",
+                "自动喂养要喂到的水果等级，越高越费时间",
+                DouyuPlusConfig.MIN_WM_FEED_LEVEL,
+                DouyuPlusConfig.MAX_WM_FEED_LEVEL,
+                1,
+                DouyuPlusConfig.getWatermelonFeedLevel(activity),
+                " 级",
+                new OnIntChangedListener() {
+                    @Override
+                    public void onChanged(int newValue) {
+                        DouyuPlusConfig.setWatermelonFeedLevel(activity, newValue);
+                    }
+                }
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "自动直合",
+                "相邻同级水果自动合并，减少手动拖拽",
+                DouyuPlusConfig.KEY_WM_MERGE, DouyuPlusConfig.DEFAULT_WM_MERGE, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "清扫器（敲 L10）",
+                "用假锤清扫第 10 级水果，腾出下落空间",
+                DouyuPlusConfig.KEY_WM_SWEEP, DouyuPlusConfig.DEFAULT_WM_SWEEP, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "L11 走真锤",
+                "遇到第 11 级水果时改用真锤，失败按脚本策略退场",
+                DouyuPlusConfig.KEY_WM_REAL_HAMMER, DouyuPlusConfig.DEFAULT_WM_REAL_HAMMER, false, footerHolder, null
+        );
+        addSwitchItem(
+                activity, wmCard, p,
+                "允许消耗西瓜币",
+                "续局时允许花西瓜币（脚本默认每局 2 币），关掉则只用免费次数",
+                DouyuPlusConfig.KEY_WM_SPEND_COINS, DouyuPlusConfig.DEFAULT_WM_SPEND_COINS, false, footerHolder, null
+        );
+        addActionItem(
+                activity, wmCard, p,
+                "应用配置并重载游戏页",
+                "改完开关点这里让已打开的大西瓜页面重新加载，新配置才会生效",
+                "重载",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int hit = WatermelonHook.reloadActiveGamePages();
+                        Toast.makeText(activity,
+                                hit > 0 ? ("已重载 " + hit + " 个游戏页，新配置生效") : "未检测到已打开的大西瓜页面，请先进活动页",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+
+        // 分组三点七：斗鱼 H5《保卫鱼娘》挂机助手（功能全部在页面面板里）
+        LinearLayout gfCard = addSection(activity, body, p, "保卫鱼娘挂机 (H5 小游戏)");
+        addSwitchItem(
+                activity, gfCard, p,
+                "挂机助手总开关",
+                "打开斗鱼「保卫鱼娘」活动页（/mine）时自动注入脚本并弹出挂机面板；模块只负责进页面，所有玩法开关都在页面面板里",
+                DouyuPlusConfig.KEY_GF_ENABLED, DouyuPlusConfig.DEFAULT_GF_ENABLED, false, footerHolder, null
+        );
+        addActionItem(
+                activity, gfCard, p,
+                "所有设置都在游戏页右侧面板",
+                "面板里可直接改：自动开跑 / 技能策略 / 自动领宝箱 / 银币续打 / 伤害倍率 / 锁血 / 秒杀 / 我方攻速 / 怪物移速，" +
+                        "外加「清屏本关」「探测引擎」；改动即时生效并存进页面 localStorage。点右侧按钮重载页面",
+                "重载",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int hit = GuardFishHook.reloadActiveGamePages();
+                        Toast.makeText(activity,
+                                hit > 0 ? ("已重载 " + hit + " 个游戏页") : "未检测到已打开的鱼娘页面，请先进活动页",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+        // 分组三点八：斗鱼 H5《麻友消消消》三消小游戏（功能全部在页面面板里）
+        LinearLayout mjCard = addSection(activity, body, p, "麻友消消消 (H5 三消小游戏)");
+        addSwitchItem(
+                activity, mjCard, p,
+                "消消消助手总开关",
+                "打开斗鱼「麻友消消消」页面（chess-res-c.soomigame.com/mjrelease）时注入面板；" +
+                        "模块只负责进页面，自动消除 / 锁时间 / 收集槽 / 无限复活 / 一键清场 全在页面右侧面板里",
+                DouyuPlusConfig.KEY_MJ_ENABLED, DouyuPlusConfig.DEFAULT_MJ_ENABLED, false, footerHolder, null
+        );
+        addActionItem(
+                activity, mjCard, p,
+                "所有设置都在游戏页右侧面板",
+                "面板里可直接改：自动消除 / 自动点结算 / 无限复活 / 锁时间 / 收集槽容量(7~20) / 出牌间隔，" +
+                        "外加「探测」「一键清场」「关数值」；改动即时生效并存进页面 localStorage。点右侧按钮重载页面",
+                "重载",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int hit = MahjongHook.reloadActiveGamePages();
+                        Toast.makeText(activity,
+                                hit > 0 ? ("已重载 " + hit + " 个游戏页") : "未检测到已打开的消消消页面，请先进活动页",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }
+        );
+
+        addActionItem(
+                activity, mjCard, p,
+                "注入诊断（看不到面板时点这里）",
+                "列出已注册的页面特征与最近 30 次 WebView 导航地址；如果里面没有 soomigame 的记录，" +
+                        "说明斗鱼没走被 hook 的加载方法，或模块没在该进程生效",
+                "查看",
+                new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        new AlertDialog.Builder(activity)
+                                .setTitle("H5 注入诊断")
+                                .setMessage(H5ScriptInjector.recentUrlsText())
+                                .setPositiveButton("知道了", null)
+                                .show();
+                    }
+                }
+        );
         // 分组四：净化与省电
         LinearLayout cleanCard = addSection(activity, body, p, "净化与省电");
         addSwitchItem(
@@ -998,6 +1257,124 @@ public final class SettingsDialog {
         lp.rightMargin = horizontalInsetPx;
         div.setLayoutParams(lp);
         return div;
+    }
+
+    private static String getMkPresetText(int preset) {
+        switch (preset) {
+            case 0:
+                return "原版";
+            case 1:
+                return "轻度";
+            case 3:
+                return "强力";
+            case 2:
+            default:
+                return "推荐";
+        }
+    }
+
+    /** 挂机房间号输入弹窗，沿用与设置面板一致的圆角卡片样式 */
+    private static void showMkRoomIdDialog(final Activity activity, SettingsTheme.Palette p) {
+        final Dialog dialog = new Dialog(activity);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setCanceledOnTouchOutside(true);
+
+        int strokePx = Math.max(1, dp(activity, 1));
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(SettingsTheme.roundedRect(p.cardBg, dpF(activity, 16), strokePx, p.cardStroke));
+        root.setPadding(dp(activity, 16), dp(activity, 16), dp(activity, 16), dp(activity, 14));
+
+        TextView titleTv = new TextView(activity);
+        titleTv.setText("挂机房间号");
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setTextColor(p.textPrimary);
+        root.addView(titleTv);
+
+        TextView descTv = new TextView(activity);
+        descTv.setText("填自己的房间号（纯数字）。脚本据此拼出活动页链接，默认 11921577。");
+        descTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        descTv.setTextColor(p.textSecondary);
+        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        descLp.topMargin = dp(activity, 6);
+        descLp.bottomMargin = dp(activity, 10);
+        root.addView(descTv, descLp);
+
+        final EditText input = new EditText(activity);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setSingleLine(true);
+        input.setText(DouyuPlusConfig.getMagicKnightRoomId(activity));
+        input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        input.setTextColor(p.textPrimary);
+        input.setHintTextColor(p.textMuted);
+        input.setHint(DouyuPlusConfig.DEFAULT_MK_ROOM_ID);
+        input.setBackground(SettingsTheme.roundedRect(p.accentSoftBg, dpF(activity, 10), 0, Color.TRANSPARENT));
+        input.setPadding(dp(activity, 10), dp(activity, 8), dp(activity, 10), dp(activity, 8));
+        root.addView(input, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(activity, 40)
+        );
+        rowLp.topMargin = dp(activity, 14);
+
+        TextView cancelBtn = new TextView(activity);
+        cancelBtn.setText("取消");
+        cancelBtn.setGravity(Gravity.CENTER);
+        cancelBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        cancelBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        cancelBtn.setTextColor(p.secondaryBtnText);
+        cancelBtn.setClickable(true);
+        cancelBtn.setFocusable(true);
+        cancelBtn.setBackground(SettingsTheme.rippleRoundedRect(p.secondaryBtnBg, p.ripple, dpF(activity, 10)));
+        cancelBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+        btnRow.addView(cancelBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f));
+
+        TextView saveBtn = new TextView(activity);
+        saveBtn.setText("保存");
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        saveBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        saveBtn.setTextColor(p.accent);
+        saveBtn.setClickable(true);
+        saveBtn.setFocusable(true);
+        saveBtn.setBackground(SettingsTheme.rippleRoundedRect(p.accentSoftBg, p.ripple, dpF(activity, 10)));
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                String rid = input.getText() != null ? input.getText().toString().trim() : "";
+                if (TextUtils.isEmpty(rid)) {
+                    Toast.makeText(activity, "房间号不能为空", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                DouyuPlusConfig.setMagicKnightRoomId(activity, rid);
+                Toast.makeText(activity, "房间号已保存: " + rid, Toast.LENGTH_SHORT).show();
+                dialog.dismiss();
+            }
+        });
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.0f);
+        saveLp.leftMargin = dp(activity, 8);
+        btnRow.addView(saveBtn, saveLp);
+
+        root.addView(btnRow, rowLp);
+
+        dialog.setContentView(root);
+        configureDialogWindow(activity, dialog, p, 0.86f, 300);
+        dialog.show();
     }
 
     private static String getQualityModeText(int mode) {

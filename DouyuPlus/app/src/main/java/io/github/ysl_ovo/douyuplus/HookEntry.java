@@ -12,7 +12,11 @@ import io.github.ysl_ovo.douyuplus.hooks.DanmuLayoutFixHook;
 import io.github.ysl_ovo.douyuplus.hooks.DanmuMergeHook;
 import io.github.ysl_ovo.douyuplus.hooks.DanmuSuffixHook;
 import io.github.ysl_ovo.douyuplus.hooks.DisableUpdateHook;
+import io.github.ysl_ovo.douyuplus.hooks.GuardFishHook;
 import io.github.ysl_ovo.douyuplus.hooks.HomeTabHook;
+import io.github.ysl_ovo.douyuplus.hooks.MagicKnightHook;
+import io.github.ysl_ovo.douyuplus.hooks.MahjongHook;
+import io.github.ysl_ovo.douyuplus.hooks.WatermelonHook;
 import io.github.ysl_ovo.douyuplus.hooks.PadModeHook;
 import io.github.ysl_ovo.douyuplus.hooks.PerformanceHook;
 import io.github.ysl_ovo.douyuplus.hooks.SettingsHook;
@@ -69,6 +73,26 @@ public class HookEntry implements IXposedHookLoadPackage {
 
         // 0. 设置页「斗鱼Plus 增强与平板设置」入口（始终挂载）
         SettingsHook.hook(lpparam);
+
+        // 0.5 斗鱼 H5《魔法骑士》挂机助手：命中活动页 WebView 后注入自动化脚本
+        if (DouyuPlusConfig.isMagicKnightEnabled()) {
+            MagicKnightHook.hook(lpparam);
+        }
+
+        // 0.6 斗鱼 H5《大西瓜》挂机助手：同一套注入器，页面与脚本不同
+        if (DouyuPlusConfig.isWatermelonEnabled()) {
+            WatermelonHook.hook(lpparam);
+        }
+
+        // 0.7 斗鱼 H5《保卫鱼娘》挂机助手：页面是 /mine 路径，脚本为纯 DOM 状态机
+        if (DouyuPlusConfig.isGuardFishEnabled()) {
+            GuardFishHook.hook(lpparam);
+        }
+
+        // 0.7 斗鱼 H5《麻友消消消》：Cocos 三消页，注入面板 + 接管官方 MatchSession
+        if (DouyuPlusConfig.isMahjongEnabled()) {
+            MahjongHook.hook(lpparam);
+        }
 
         // 1. 平板/大屏宽屏与横屏强制解锁（由设置页开关控制，默认关闭，开启后生效）
         if (DouyuPlusConfig.isPadModeEnabled()) {

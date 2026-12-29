@@ -1,0 +1,386 @@
+/* ============================================================================
+ * 麻友消消消 · 引擎数值层 v1
+ * 目标页：https://chess-res-c.soomigame.com/mjrelease/  （Cocos Creator 3.8.8，斗鱼 H5）
+ *
+ * 一切结论都来自官方线上包 /mjrelease/assets/main/index.393bb.js 的静态逆向，不是猜字段：
+ *   MatchSession  (chunks:///_virtual/MatchSession.ts)
+ *     this.board[]        {tokenId, itemId, pickup?}
+ *     this.collector      MatchCollector（this.capacity 默认 7，满即 collector_full 判负）
+ *     this.goals          MatchGoal（targets/collected/complete）
+ *     this.timer          MatchTimer（remainingMsValue / tick(ms) → expired）
+ *     this.resultResolver.resultResolver.current()  → {outcome, reason}
+ *     select(tokenId) / tick(ms) / removeBoardTokens(ids) / reviveCount
+ *   MatchTimer
+ *     tick(ms) 内部扣 remainingMsValue；返回 true = 时间到
+ *   Match3DController（ccclass 'Match3DController'，挂在 GameplayPage 场景节点）
+ *     this.session      正在进行的 MatchSession
+ *     this.tokenNodes   tokenId → 3D 节点（commitSelection 第二参要它）
+ *     canPick() / commitSelection(tokenId, node) / renderStatus() / routeResult(result)
+ *
+ * 因此本层接管的是「官方自己的方法」，不是 DOM 点击：
+ *   自动消除   按 itemId 找同组 ≥3 张，逐个调 commitSelection → 走官方 select + 三消动画
+ *   锁时间     实例上包一层 timer.tick() 直接 return false（remainingMsValue 不再递减）
+ *   收集槽扩容 collector.capacity 直接改（7 → 12/20，防 collector_full）
+ *   一键清场   session.removeBoardTokens(全部非 pickup tokenId) → 官方记目标 → goals_complete
+ *   无限复活   result 判负时把 reviveCount 归零，绕开 maxRevives
+ *
+ * 默认除「自动消除」外全部关闭，值全部由页面面板（localStorage mj_cfg_v1）下发。
+ * ========================================================================== */
+(function () {
+    'use strict';
+    if (window.__MJ_ENGINE) { try { window.__MJ_ENGINE.resume && window.__MJ_ENGINE.resume(); } catch (e) {} return; }
+
+    var DEFAULT = {
+        engineOn: true,
+        autoMatch: true,     // 流程：自动消除（挂机核心）
+        autoPopup: true,     // 流程：自动点结算/领取/继续
+        autoRevive: false,   // 流程：无限复活
+        lockTime: false,     // 数值：锁时间
+        slot: 7,             // 数值：收集槽容量
+        interval: 220        // 数值：出牌间隔 ms
+    };
+
+    // 与面板共用同一个对象：面板直接改字段，引擎 200ms 轮询即可读到，不需要互相拷贝
+    var CFG = window.__MJ_CFG = window.__MJ_CFG || {};
+    for (var k in DEFAULT) { if (CFG[k] == null) { CFG[k] = DEFAULT[k]; } }
+
+    var st = {
+        cc: null,
+        ctl: null,
+        session: null,
+        timerHooked: null,   // 已被接管的 timer 实例
+        slotApplied: -1,
+        lastPick: 0,
+        lastPopup: 0,
+        lastRevive: 0,
+        picks: 0,
+        clears: 0,
+        clicks: 0,
+        phase: '待机',
+        msg: '等待游戏加载',
+        log: []
+    };
+
+    function log(msg) {
+        st.msg = msg;
+        st.log.push(new Date().toTimeString().slice(0, 8) + ' ' + msg);
+        if (st.log.length > 8) { st.log.shift(); }
+        try { if (window.__MJ9_REFRESH) { window.__MJ9_REFRESH(); } } catch (e) {}
+    }
+
+    /* ---------------- 找 cc 引擎 ---------------- */
+    function getCC() {
+        if (st.cc && st.cc.director) { return st.cc; }
+        if (window.cc && window.cc.director) { st.cc = window.cc; return st.cc; }
+        if (!st.ccLoading && window.System && typeof window.System.import === 'function') {
+            st.ccLoading = true;
+            try {
+                window.System.import('cc').then(function (m) {
+                    if (m && m.director) { st.cc = m; log('cc 引擎已获取（System.import）'); }
+                })['catch'](function () { st.ccLoading = false; });
+            } catch (e) { st.ccLoading = false; }
+        }
+        return null;
+    }
+
+    /* ---------------- 找 Match3DController 组件 ---------------- */
+    function isController(cp) {
+        if (!cp || !cp.constructor) { return false; }
+        var n = cp.constructor.name || '';
+        if (n === 'Match3DController') { return true; }
+        // 混淆兜底：按官方方法鸭子判别
+        return !!(cp.tokenNodes && typeof cp.commitSelection === 'function' && typeof cp.renderStatus === 'function');
+    }
+
+    function findController() {
+        var cc = getCC();
+        if (!cc || !cc.director) { return null; }
+        var scene = null;
+        try { scene = cc.director.getScene(); } catch (e) {}
+        if (!scene) { return null; }
+        var found = null;
+        var walk = function (n) {
+            if (found || !n || n.isValid === false) { return; }
+            var comps = n.components || n._components || [];
+            for (var i = 0; i < comps.length; i++) {
+                if (isController(comps[i])) { found = comps[i]; return; }
+            }
+            var ch = n.children || [];
+            for (var j = 0; j < ch.length; j++) { walk(ch[j]); }
+        };
+        walk(scene);
+        return found;
+    }
+
+    /* ---------------- 时间锁 ---------------- */
+    function hookTimer(session) {
+        if (!session || !session.timer || st.timerHooked === session.timer) { return; }
+        var t = session.timer;
+        var orig = t.tick;
+        if (typeof orig !== 'function') { return; }
+        t.tick = function (ms) {
+            if (CFG.engineOn && CFG.lockTime) {
+                // 不扣时间，HUD 读 remainingMs（getter）→ 秒数原地停住
+                return false;
+            }
+            return orig.call(t, ms);
+        };
+        st.timerHooked = t;
+        log('已接管 MatchTimer.tick（锁时间 ' + (CFG.lockTime ? '开' : '关') + '）');
+    }
+
+    /* ---------------- 收集槽 ---------------- */
+    function applySlot(session) {
+        if (!session || !session.collector) { return; }
+        var want = Math.max(3, Math.min(30, Number(CFG.slot) || 7));
+        if (st.slotApplied === want && session.collector.capacity === want) { return; }
+        session.collector.capacity = want;
+        st.slotApplied = want;
+        log('收集槽容量 → ' + want);
+    }
+
+    /* ---------------- 自动消除 ---------------- */
+    function autoStep() {
+        if (!CFG.engineOn || !CFG.autoMatch) { return; }
+        var ctl = st.ctl, s = st.session;
+        if (!ctl || !s) { return; }
+        if (typeof ctl.canPick === 'function' && !ctl.canPick()) { return; }
+        var snap;
+        try { snap = s.snapshot(); } catch (e) { return; }
+        if (!snap || snap.result) { return; }
+        var now = Date.now();
+        var gap = Math.max(80, Math.min(1500, Number(CFG.interval) || 220));
+        if (now - st.lastPick < gap) { return; }
+
+        var inCollector = {};
+        (snap.collector || []).forEach(function (c) { inCollector[c.itemId] = (inCollector[c.itemId] || 0) + 1; });
+        var counts = {}, toks = {};
+        (snap.board || []).forEach(function (t) {
+            if (t.pickup) { return; }             // 时钟/闪电/钥匙牌不参与三消
+            counts[t.itemId] = (counts[t.itemId] || 0) + 1;
+            (toks[t.itemId] = toks[t.itemId] || []).push(t.tokenId);
+        });
+        // 能否凑成三张 = 收集槽里已有的同名牌 + 棋盘上剩下的同名牌。
+        // 只认「还能补齐」的分组，否则会把棋盘拆散成 2+2+2、永远消不掉。
+        var bestId = null, bestScore = -1;
+        for (var id in counts) {
+            var inc = inCollector[id] || 0;
+            if (inc + counts[id] < 3) { continue; }
+            var score = inc * 100 + counts[id];
+            if (score > bestScore) { bestScore = score; bestId = id; }
+        }
+        if (bestId == null) { return; }
+        var tid = toks[bestId][0];
+        var node = (ctl.tokenNodes || {})[tid];
+        if (!node) { return; }
+        try {
+            ctl.commitSelection(tid, node);
+            st.picks++;
+            st.lastPick = now;
+            st.phase = '自动消除中';
+        } catch (e) {
+            log('选牌失败：' + (e && e.message));
+        }
+    }
+
+    /* ---------------- 一键清场 ---------------- */
+    function clearBoard() {
+        var ctl = findController();
+        var s = ctl && ctl.session;
+        if (!s) { return '没有正在进行的关卡'; }
+        var snap = s.snapshot();
+        var ids = (snap.board || []).filter(function (t) { return !t.pickup; }).map(function (t) { return t.tokenId; });
+        if (!ids.length) { return '棋盘已空'; }
+        var removed;
+        try { removed = s.removeBoardTokens(ids); } catch (e) { return '清场失败：' + (e && e.message); }
+        try { if (ctl.recycleAllTiles) { ctl.recycleAllTiles(); } } catch (e) {}
+        try { ctl.renderStatus && ctl.renderStatus(); } catch (e) {}
+        // 棋盘上剩下的零散牌凑不成 3 张，这里对未完成的目标按「剩余数量」补记一次官方 recordMatch，
+        // 然后走官方 finish('goals_complete')，结算弹窗、奖励、上报全部走游戏自己的链路。
+        try {
+            var goals = s.goals.progress();
+            for (var gi = 0; gi < goals.length; gi++) {
+                if (goals[gi].remaining > 0) { s.goals.recordMatch(goals[gi].id, goals[gi].remaining); }
+            }
+            if (s.goals.complete && !s.resultResolver.settled) { s.finish('goals_complete'); }
+        } catch (e) { log('补记目标失败：' + (e && e.message)); }
+        try { ctl.renderStatus && ctl.renderStatus(); } catch (e) {}
+        var after = s.snapshot();
+        if (after.result) {
+            try { ctl.routeResult && ctl.routeResult(after.result); } catch (e) {}
+        }
+        st.clears++;
+        var txt = '清场 ' + removed.length + ' 张';
+        log(txt);
+        return txt;
+    }
+
+    /* ---------------- 自动点弹窗（只认白名单文案） ---------------- */
+    var WORDS = ['领取奖励', '领取', '继续挑战', '继续', '下一关', '确定', '好的', '知道了'];
+
+    function labelOf(node) {
+        var cc = st.cc;
+        var L = cc && cc.Label;
+        if (L && node.getComponent) {
+            var lb = node.getComponent(L);
+            if (lb && typeof lb.string === 'string') { return lb.string; }
+        }
+        var comps = node.components || node._components || [];
+        for (var i = 0; i < comps.length; i++) {
+            var c = comps[i];
+            if (c && typeof c.string === 'string') { return c.string; }
+        }
+        return '';
+    }
+
+    function clickNode(node) {
+        var cc = st.cc;
+        var B = cc && cc.Button;
+        var btn = (B && node.getComponent) ? node.getComponent(B) : null;
+        if (btn && btn.clickEvents && btn.clickEvents.length) {
+            for (var i = 0; i < btn.clickEvents.length; i++) {
+                try { btn.clickEvents[i].emit([btn.clickEvents[i].customEventData]); } catch (e) {}
+            }
+            return true;
+        }
+        try { node.emit('click', node); return true; } catch (e) {}
+        return false;
+    }
+
+    function autoPopup() {
+        if (!CFG.engineOn || !CFG.autoPopup) { return; }
+        var now = Date.now();
+        if (now - st.lastPopup < 800) { return; }
+        var s = st.session;
+        var settled = false;
+        try { settled = !!(s && s.snapshot().result); } catch (e) {}
+        if (!settled) { return; }
+        var cc = getCC();
+        if (!cc) { return; }
+        var scene = null;
+        try { scene = cc.director.getScene(); } catch (e) {}
+        if (!scene) { return; }
+        var hit = null;
+        var walk = function (n) {
+            if (hit || !n || n.isValid === false || n.activeInHierarchy === false) { return; }
+            var txt = (labelOf(n) || '').replace(/\s+/g, '');
+            if (txt) {
+                for (var i = 0; i < WORDS.length; i++) {
+                    if (txt === WORDS[i] || txt.indexOf(WORDS[i]) >= 0) { hit = n; return; }
+                }
+            }
+            var ch = n.children || [];
+            for (var j = 0; j < ch.length; j++) { walk(ch[j]); }
+        };
+        walk(scene);
+        if (hit && clickNode(hit)) {
+            st.lastPopup = now;
+            st.clicks++;
+            log('点弹窗：' + labelOf(hit));
+        }
+    }
+
+    /* ---------------- 无限复活 ---------------- */
+    function autoRevive() {
+        if (!CFG.engineOn || !CFG.autoRevive) { return; }
+        var s = st.session;
+        if (!s) { return; }
+        var now = Date.now();
+        if (now - st.lastRevive < 1000) { return; }
+        st.lastRevive = now;
+        var r = null;
+        try { r = s.snapshot().result; } catch (e) {}
+        if (r && r.outcome === 'failed') {
+            s.reviveCount = 0;   // 让 canRevive() 始终为真
+            st.phase = '可复活（次数已重置）';
+        }
+    }
+
+    /* ---------------- 主循环 ---------------- */
+    function tickLoop() {
+        try {
+            var ctl = findController();
+            if (!ctl) {
+                st.phase = '待机';
+                if (st.session) { st.session = null; st.ctl = null; st.timerHooked = null; }
+                return;
+            }
+            st.ctl = ctl;
+            if (ctl.session !== st.session) {
+                st.session = ctl.session || null;
+                st.slotApplied = -1;
+                st.timerHooked = null;
+                if (st.session) { log('发现关卡 session（第 ' + (st.session.level && st.session.level.levelId) + ' 关）'); }
+            }
+            var s = st.session;
+            if (!s) { st.phase = '待机'; return; }
+            hookTimer(s);
+            applySlot(s);
+            var snap = s.snapshot();
+            if (snap.result) {
+                st.phase = snap.result.outcome === 'success' ? '已通关' : '失败：' + snap.result.reason;
+            } else if (CFG.autoMatch) {
+                st.phase = '挂机中';
+            } else {
+                st.phase = '手动';
+            }
+            autoStep();
+            autoPopup();
+            autoRevive();
+        } catch (e) {
+            st.msg = '引擎异常：' + (e && e.message);
+        }
+    }
+
+    var loop = setInterval(tickLoop, 200);
+
+    /* ---------------- 对外接口 ---------------- */
+    function status() {
+        var s = st.session, snap = null;
+        try { snap = s ? s.snapshot() : null; } catch (e) {}
+        return {
+            phase: st.phase,
+            msg: st.msg,
+            level: snap ? snap.levelId : 0,
+            remainingSec: snap ? Math.ceil(snap.remainingMs / 1000) : 0,
+            slot: snap ? snap.collector.length + '/' + (s.collector.capacity || 7) : '-',
+            board: snap ? snap.board.length : 0,
+            goals: snap ? snap.goals.map(function (g) { return g.id + ':' + g.collected + '/' + g.count; }).join(' ') : '',
+            picks: st.picks,
+            clears: st.clears,
+            clicks: st.clicks,
+            hasController: !!st.ctl,
+            hasSession: !!s,
+            log: st.log.slice(-6)
+        };
+    }
+
+    function probe() {
+        var ctl = findController();
+        if (!ctl) { log('未找到 Match3DController（请先点「开启挑战」进入关卡）'); return status(); }
+        st.ctl = ctl;
+        st.session = ctl.session || null;
+        if (!st.session) { log('找到控制器但 session 为空（还在发牌）'); return status(); }
+        if (!window.cc) { try { window.cc = st.cc; } catch (e) {} }
+        log('探测成功：level=' + (st.session.level && st.session.level.levelId) +
+            ' cap=' + st.session.collector.capacity + ' board=' + st.session.board.length);
+        return status();
+    }
+
+    function resume() {
+        if (!loop) { loop = setInterval(tickLoop, 200); }
+    }
+
+    window.__MJ_ENGINE = {
+        cfg: CFG,
+        status: status,
+        probe: probe,
+        clear: clearBoard,
+        resume: resume,
+        log: log,
+        _st: st
+    };
+
+    /* 面板每 500ms 拉一次状态；引擎自己也会在关键节点回调 __MJ9_REFRESH */
+    log('引擎已加载，等待游戏场景（轮询 200ms）');
+})();
