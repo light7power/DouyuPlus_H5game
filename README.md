@@ -1,3 +1,10 @@
+> **这是 [`ysl-ovo/DouyuPlus`](https://github.com/ysl-ovo/DouyuPlus) 的 fork（派生版），基于上游 commit [`ff7f7ba`](https://github.com/ysl-ovo/DouyuPlus/commit/ff7f7ba)。**
+>
+> - 授权：上游采用 **GPL-3.0**，本 fork 同样以 **GPL-3.0** 授权；原始代码版权归 ysl-ovo 及上游贡献者所有，本 fork 的修改部分版权归 light7power 所有（见 [NOTICE](NOTICE)）。
+> - 分发要求：再分发本 fork（无论源码还是 APK）必须保留 GPL-3.0、保留本 README 与 NOTICE，并提供完整对应源码。
+> - 签名差异：本 fork 使用自建 keystore 签名，**与上游 APK 签名不同，不能覆盖安装**，需先卸载上游版本再安装。
+> - 本 fork 新增内容集中在四款 H5 小游戏助手与「跨域 iframe 网络层注入」，详见 [本 fork 的改动](#本-fork-的改动相对上游-ff7f7ba)。
+
 # DouyuPlus (斗鱼Plus)
 
 基于 Xposed 框架的斗鱼客户端（适配 8.2.1.0）增强模块，推荐搭配 NPatch 免 Root 注入使用。
@@ -26,6 +33,24 @@
   - 拦截官方版本升级强弹窗与后台静默下载；
   - 极速降载优化（精简后台弱网探测与预加载）；
   - 适配横屏全宽显示。
+- **《魔法骑士》H5 挂机助手**（移植自 [DouyuMagicKnight](https://github.com/spingday97/DouyuMagicKnight)）：
+  - 打开斗鱼内「魔法骑士」活动页时自动注入挂机脚本，弹出悬浮助手面板；
+  - 自动开始/续战、自动选卡（按圣光/雷电/火球等优先级）、自动走位避怪、自动吸掉落、自动开箱、自动轮换英雄；
+  - 加成力度四档预设（原版 / 轻度 / 推荐 / 强力），局间节奏控制，房间号可自定义；
+  - 注入兜底：命中活动页 URL 后按 1.5s / 4s / 8s 复检面板是否存在，缺失自动补注。
+- **《大西瓜》H5 挂机助手**（移植自 [DouyuWatermelon](https://github.com/spingday97/DouyuWatermelon)）：
+  - 打开斗鱼内「大西瓜」活动页（`vibe-lab-act202607-game`）自动注入挂机脚本；
+  - 自动开跑/续局、自动喂养到目标等级、自动直合、清扫器敲 L10、L11 走真锤、可关西瓜币消耗；
+  - 与《魔法骑士》共用同一套 WebView 注入器，脚本配置通过改写 `CFG` 默认值下发。
+- **《保卫鱼娘》H5 挂机助手**（移植自 [douyu-guard-fish](https://github.com/qlingzzmm01/douyu-guard-fish)）：
+  - 打开斗鱼内「保卫鱼娘」活动页（`vibe-lab-act202606-game`，路径 `/mine`）自动注入挂机脚本；
+  - 原项目是 Windows 端 Python + Playwright 桌面机器人，这里把页面侧逻辑重写为纯 DOM 状态机：
+    自动开挑战 → 技能三选一（一键随机 / 按评分）→ 开始战斗 → 领宝箱 → 结算续场；
+  - 免费用尽自动停（可选银币续打，默认关）；付费弹窗与「刷新」只做哨兵，绝不点击；
+  - 引擎数值层 v2（默认全关，按 `act202606-game` 线上包反编译校正）：接管真实方法
+    `_dealDamage`（伤害倍率 / 秒杀）、`_resolveAttackSpeedMul`（攻速，冷却下限 0.2s）、
+    `_updateEnemyMovement`（怪物移速，对 `pathProgress` 增量缩比）、`_checkEnemiesReachedCore`（锁血），
+    另有「本关清屏」：抬 `clearScreenBossHp` 后调 `applyClearScreen()`；面板带「探测」导出真实字段。
 
 ---
 
@@ -68,6 +93,30 @@ cd DouyuPlus
 
 ---
 
+---
+
+## 本 fork 的改动（相对上游 `ff7f7ba`）
+
+版本线：`1.0.5` → `1.0.13`（versionCode 8 → 14），四个版本各自可独立安装验证。
+
+| 版本 | 内容 |
+| --- | --- |
+| 1.0.5 / 1.0.6 | 《魔法骑士》独立助手面板；《大西瓜》并入同一注入器 |
+| 1.0.7 ~ 1.0.10 | 《保卫鱼娘》助手：DOM 流程层 + 引擎数值层 v2（按线上包反编译校正真实方法名，全部数值默认关闭） |
+| 1.0.11 | 《麻友消消消》：静态逆向 `assets/main/index.393bb.js`（1.2MB，未混淆）后接管官方运行时 `MatchSession / MatchTimer / MatchCollector / MatchGoal / Match3DController`，面板 + 引擎 v1 |
+| 1.0.12 | 补齐 WebView 加载入口（`loadUrl` 三签名、`loadDataWithBaseURL`、`onPageFinished` 兜底）＋设置页「注入诊断」 |
+| 1.0.13 | **跨域 iframe 网络层注入**：拦截 `mjrelease/index.html` 文档请求，把脚本内联进 `</body>` 前再以 `WebResourceResponse` 返回 |
+
+技术要点：
+
+- **注入器**（`hooks/H5ScriptInjector.java`）：统一管理页面特征（`PageSpec`）与资源改写规则（`ResourceRule`），支持系统 WebView 与 X5 两套 `shouldInterceptRequest` 签名。
+- **HTML 改写**（`hooks/H5HtmlRewriter.java`）：纯字符串处理、零 Android 依赖，可脱离设备做 JVM 单测；抓取失败自动退回原始加载，不阻断游戏。
+- **数值层铁律**：所有数值项必须来自官方线上包反编译出的真实类/方法/字段，且面板默认全部关闭；禁止按字段名正则瞎猜。
+- **面板位置**：玩法设置放在**游戏页内**（右侧抽屉面板 / 悬浮胶囊），模块设置页只保留「总开关 + 重载 + 注入诊断」。
+
+---
 ## 免责声明
 
 本项目仅供个人学习与技术交流使用，严禁用于任何商业用途；斗鱼及其相关商标与客户端知识产权均归武汉斗鱼网络科技有限公司所有。
+
+> 关于授权的一点说明：本仓库以 GPL-3.0 分发，GPL-3.0 本身不限制商业使用。上文「严禁用于任何商业用途」是上游 README 的原有表述，应理解为对**斗鱼客户端、游戏内资产及相关商标**的使用建议（这些不归本项目作者授权），不构成对本项目代码的额外许可限制。若你打算商业使用本项目代码，请以 GPL-3.0 条款为准，并自行评估商标与平台协议风险。

@@ -1,0 +1,44 @@
+DouyuPlus — 修改声明 / Modification Notice
+================================================
+
+本项目是 ysl-ovo/DouyuPlus 的派生版本（fork）。
+
+Upstream project:  https://github.com/ysl-ovo/DouyuPlus
+Upstream commit :  ff7f7ba  ("fix(adblock): eliminate room/follow ad placeholders and fix home banner ad NPE")
+Upstream license:  GNU General Public License v3.0 (见 LICENSE)
+
+Copyright (C) 2024-2026 ysl-ovo and DouyuPlus contributors
+Modifications Copyright (C) 2026 light7power
+
+本程序是自由软件：你可以依据自由软件基金会发布的 GNU 通用公共许可证第 3 版
+（或你选择的任何更新版本）的条款重新分发和/或修改它。
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later version.
+
+本程序的发布是希望它能有用，但不提供任何担保，甚至不提供可销性或特定用途
+适用性的默示担保。详见 GNU 通用公共许可证。
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+
+你应当已随本程序收到一份 GNU 通用公共许可证副本；若没有，见 <https://www.gnu.org/licenses/>。
+
+修改日期：2026-12-29
+修改摘要：
+  1. 新增通用 H5 注入层：PageSpec 页面特征注册、ResourceRule 资源改写、
+     系统 WebView 与 X5 双套 shouldInterceptRequest hook、导航记录与注入诊断。
+  2. 新增 H5HtmlRewriter：把脚本内联进 HTML 文档 </body> 之前，
+     用于跨域 iframe 内的第三方小游戏（evaluateJavascript 无法触达子 frame 的场景）。
+  3. 新增四款 H5 小游戏助手（魔法骑士 / 大西瓜 / 保卫鱼娘 / 麻友消消消）：
+     游戏页内自绘设置面板 + 引擎数值层 + localStorage 持久化；
+     各游戏的真实类/方法/字段均由官方线上包反编译取得，不使用字段名猜测。
+  4. SettingsDialog 增加四个游戏分组（总开关 / 重载 / 注入诊断）。
+  5. 版本号 1.0.5 → 1.0.13。
+
+分发说明：
+  · 再分发源码或二进制时，请保留本 NOTICE、LICENSE 与 README 中的上游署名。
+  · 二进制（APK）分发时须同时提供可获取完整对应源码的方式（本仓库即为此用途）。
+  · 本 fork 的 APK 使用独立 keystore 签名，与上游 APK 不可互相覆盖安装。
