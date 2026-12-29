@@ -1,5 +1,5 @@
 /* ============================================================================
- * 麻友消消消 · 引擎数值层 v1.1
+ * 麻友消消消 · 引擎数值层 v1.3
  * 目标页：https://chess-res-c.soomigame.com/mjrelease/  （Cocos Creator 3.8.8，斗鱼 H5）
  *
  * 一切结论都来自官方线上包 /mjrelease/assets/main/index.393bb.js 的静态逆向，不是猜字段：
@@ -336,18 +336,79 @@
         return '';
     }
 
-    function clickNode(node) {
-        var cc = st.cc;
-        var B = cc && cc.Button;
-        var btn = (B && node.getComponent) ? node.getComponent(B) : null;
-        if (btn && btn.clickEvents && btn.clickEvents.length) {
-            for (var i = 0; i < btn.clickEvents.length; i++) {
-                try { btn.clickEvents[i].emit([btn.clickEvents[i].customEventData]); } catch (e) {}
-            }
-            return true;
+    /* ---------------- 节点 / 按钮工具 ---------------- */
+    // 真机日志（1.0.16 面板「探测」）显示：PopView 下 cc.Button 只扫出「close」，
+    // 而场景里确实存在“下一关”文案 —— 说明主按钮要么是 Button 子类、要么文案挂在不带 Button
+    // 的 Label 子节点上。所以统一改成「从文案节点往上找真正的按钮再触发」，不再只按节点名猜。
+    function compsOf(n) { return (n && (n.components || n._components)) || []; }
+
+    function buttonCompOf(n) {
+        var cs = compsOf(n);
+        for (var i = 0; i < cs.length; i++) {
+            var c = cs[i];
+            if (!c) { continue; }
+            var cn = c.constructor ? (c.constructor.name || '') : '';
+            if (cn === 'Button' || (c.clickEvents && c.clickEvents.length)) { return c; }
         }
-        try { node.emit('click', node); return true; } catch (e) {}
-        return false;
+        return null;
+    }
+
+    function findButtonUp(n, maxUp) {
+        var up = maxUp || 8, cur = n;
+        while (cur && up-- > 0) {
+            var b = buttonCompOf(cur);
+            if (b) { return { node: cur, comp: b }; }
+            cur = cur.parent;
+        }
+        return null;
+    }
+
+    function fireButton(node, comp) {
+        var fired = false;
+        var ce = comp && comp.clickEvents;
+        if (ce && ce.length) {
+            for (var i = 0; i < ce.length; i++) {
+                try { ce[i].emit([ce[i].customEventData]); fired = true; } catch (e) {}
+            }
+        }
+        if (!fired) {
+            // 没有 clickEvents 的按钮靠 touch 事件驱动，挨个试一遍
+            var evs = ['click', 'touchend', 'touch-end', 'mouseup'];
+            for (var j = 0; j < evs.length; j++) {
+                try { node.emit(evs[j], node); fired = true; } catch (e) {}
+            }
+        }
+        return fired;
+    }
+
+    function clickNode(node) {
+        if (!node) { return false; }
+        var hit = findButtonUp(node, 8);
+        if (hit) { return fireButton(hit.node, hit.comp); }
+        return fireButton(node, null);
+    }
+
+    function pathOf(n) {
+        var p = [], cur = n, i = 0;
+        while (cur && i++ < 8) { p.unshift(cur.name || '?'); cur = cur.parent; }
+        return p.join('/');
+    }
+
+    // 扫一棵子树：所有带按钮组件的节点 + 所有带文字文案的节点（诊断与定位共用）
+    function scanNodes(root, maxDepth) {
+        var out = { buttons: [], labels: [] };
+        var walk = function (n, d) {
+            if (!n || n.isValid === false || d > maxDepth) { return; }
+            if (n.activeInHierarchy === false) { return; }
+            var b = buttonCompOf(n);
+            var lb = labelOf(n) || '';
+            if (b) { out.buttons.push({ node: n, name: n.name || '?', label: lb, comp: b }); }
+            if (lb) { out.labels.push({ node: n, text: lb, path: pathOf(n) }); }
+            var ch = n.children || [];
+            for (var i = 0; i < ch.length; i++) { walk(ch[i], d + 1); }
+        };
+        walk(root, 0);
+        return out;
     }
 
     function autoPopup() {
@@ -430,6 +491,10 @@
         return out;
     }
 
+    // 主按钮白名单 / 黑名单：黑名单优先，宁可停在结算页也不点广告、复活、返回首页
+    var NEXT_WORDS = /下一关|下关|继续挑战|继续|再来一局|next|continue|primary|confirm|ok|确定/i;
+    var BAD_WORDS = /close|return_home|home|back|exit|ad\b|广告|revive|复活|double|双倍|watch|领取|领奖/i;
+
     function autoNext() {
         if (!CFG.engineOn || !CFG.autoNext) { return; }
         var s = st.session;
@@ -438,23 +503,62 @@
         try { r = s.snapshot().result; } catch (e) { return; }
         if (!r || r.outcome !== 'success') { return; }
         var now = Date.now();
-        if (now - st.lastNext < 1500) { return; }
+        if (now - st.lastNext < 2000) { return; }
         var pop = popViewNode();
         if (!pop) { return; }
-        var btns = buttonsUnder(pop);
-        if (!btns.length) { return; }
-        // 只认「下一关 / 继续 / 确定」这类主按钮名，广告、复活、双倍奖励一律不碰
-        var want = /next|continue|confirm|ok/i;
-        var pick = null;
-        for (var i = 0; i < btns.length; i++) {
-            if (want.test(String(btns[i].name || ''))) { pick = btns[i]; break; }
+        var scan = scanNodes(pop, 6);
+        var pick = null, why = '';
+        // 1) 按钮自身的节点名或按钮内文案命中
+        for (var i = 0; i < scan.buttons.length; i++) {
+            var b = scan.buttons[i], nm = String(b.name || ''), lb = String(b.label || '');
+            if (BAD_WORDS.test(nm) || BAD_WORDS.test(lb)) { continue; }
+            if (NEXT_WORDS.test(nm) || NEXT_WORDS.test(lb)) {
+                pick = b.node;
+                why = '按钮「' + nm + '」' + (lb ? '“' + lb + '”' : '');
+                break;
+            }
         }
-        if (!pick && btns.length === 1) { pick = btns[0]; }
-        if (!pick) { st.phase = '结算页 ' + btns.length + ' 个按钮，未识别主按钮'; return; }
+        // 2) 文案挂在 Label 子节点上：从文案节点往上找真正的按钮
+        if (!pick) {
+            for (var j = 0; j < scan.labels.length; j++) {
+                var L = scan.labels[j];
+                if (BAD_WORDS.test(L.text) || !NEXT_WORDS.test(L.text)) { continue; }
+                var hit = findButtonUp(L.node, 8);
+                if (hit) {
+                    pick = hit.node;
+                    why = '文案“' + L.text + '”→ 按钮「' + (hit.node.name || '?') + '」（' + pathOf(hit.node) + '）';
+                } else {
+                    pick = L.node;
+                    why = '文案“' + L.text + '”（' + L.path + '，无按钮组件，直接派发事件）';
+                }
+                break;
+            }
+        }
+        // 3) 兜底：整个场景里找“下一关”文案（真机上 PopView 可能重挂到别的 UI 根，
+        //    1.0.16 的探测日志就只扫到 close）
+        if (!pick) {
+            var scene = null;
+            try { var cc0 = getCC(); scene = cc0 && cc0.director && cc0.director.getScene(); } catch (e) {}
+            if (scene) {
+                var all = scanNodes(scene, 8);
+                for (var m = 0; m < all.labels.length; m++) {
+                    var L2 = all.labels[m];
+                    if (BAD_WORDS.test(L2.text) || !NEXT_WORDS.test(L2.text)) { continue; }
+                    var hit2 = findButtonUp(L2.node, 10);
+                    pick = hit2 ? hit2.node : L2.node;
+                    why = '全场景文案“' + L2.text + '”→ ' + pathOf(pick);
+                    break;
+                }
+            }
+        }
+        if (!pick) {
+            st.phase = '结算页 ' + scan.buttons.length + ' 个按钮，未识别主按钮';
+            return;
+        }
         if (clickNode(pick)) {
             st.lastNext = now;
             st.clicks++;
-            log('自动下一关：点「' + (pick.name || '按钮') + '」');
+            log('自动下一关：' + why);
         }
     }
 
@@ -558,16 +662,26 @@
         var one = classify(st.session, st.session.board || []);
         log('探测成功：level=' + (st.session.level && st.session.level.levelId) +
             ' cap=' + st.session.collector.capacity + ' board=' + st.session.board.length +
-            ' 道具' + one.pickup.length + ' 头像' + one.weekly.length);
-        log('modelTypes 抽样：' + (types.length ? types.join(' ') : '未取到（session.modelTypes 为空）'));
-        log('道具牌类型：' + one.pickup.slice(0, 4).map(function (t) {
+            ' 道具' + one.pickup.length + ' 头像' + one.weekly.length +
+            ' types=' + (types.length ? types.join(' ') : '空'));
+        log('道具牌：' + one.pickup.slice(0, 4).map(function (t) {
             return t.itemId + '=' + (modelTypeOf(st.session, t.itemId) || '?') + '(' + (t.pickup || '-') + ')';
-        }).join(' ') + (one.pickup.length ? '' : ' 无'));
-        log('头像牌 itemId：' + (one.weekly.slice(0, 4).map(function (t) { return t.itemId; }).join(' ') || '无'));
+        }).join(' ') + (one.pickup.length ? '' : ' 无') +
+            ' / 头像牌 itemId：' + (one.weekly.slice(0, 4).map(function (t) { return t.itemId; }).join(' ') || '无'));
         var pop = popViewNode();
         if (pop) {
-            var btns = buttonsUnder(pop);
-            log('结算页按钮：' + (btns.length ? btns.slice(0, 6).map(function (n) { return '「' + (n.name || '?') + '」'; }).join(' ') : '当前无按钮'));
+            var kids = (pop.children || []).map(function (n) {
+                return (n.name || '?') + (n.activeInHierarchy === false ? '(off)' : '');
+            });
+            log('PopView 子节点：' + (kids.length ? kids.join(' ') : '空'));
+            var scan = scanNodes(pop, 6);
+            log('可点节点 ' + scan.buttons.length + '：' + (scan.buttons.slice(0, 8).map(function (b) {
+                return '「' + b.name + '」' + (b.label ? '“' + b.label + '”' : '');
+            }).join(' ') || '无'));
+            var anchors = scan.labels.filter(function (l) { return NEXT_WORDS.test(l.text); }).slice(0, 5);
+            log('文案锚点：' + (anchors.length
+                ? anchors.map(function (a) { return '“' + a.text + '”@' + a.path; }).join(' ')
+                : '无“下一关/继续”文案'));
         } else {
             log('结算页 PopView 未找到（还没进结算页）');
         }

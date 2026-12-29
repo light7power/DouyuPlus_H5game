@@ -1,5 +1,5 @@
 /* ============================================================================
- * 麻友消消消 · 页面内设置面板 v1.1
+ * 麻友消消消 · 页面内设置面板 v1.3
  *
  * 模块侧只下发「注入许可」(window.__MJ_CFG.engineOn)，玩法与数值全部在本面板：
  *   localStorage['mj_cfg_v1'] 存盘，改一项即时写回 window.__MJ_ENGINE.cfg，引擎 200ms 轮询热生效。
@@ -92,7 +92,7 @@
     var root = el('div');
     root.id = 'mj_panel';
     root.innerHTML =
-        '<div class="hd"><div><b>麻友消消消</b> <i>v1.2</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
+        '<div class="hd"><div><b>麻友消消消</b> <i>v1.3</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
         '<div class="bd">' +
         '<div class="sec">状态</div>' +
         '<div class="row"><span>引擎</span><b id="mj_phase">待机</b></div>' +
