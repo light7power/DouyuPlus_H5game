@@ -17,6 +17,9 @@
         autoRevive: false,
         eatPickup: true,     // 优先吃时钟/闪电等道具牌
         pickWeekly: true,    // 优先消主播头像牌
+        autoNext: false,     // 通关后自动点「下一关」
+        autoClear: false,    // 开局 N 秒后自动清场
+        autoClearSec: 10,
         lockTime: false,
         slot: 7,
         interval: 220
@@ -63,6 +66,9 @@
         '#mj_panel .sw:after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s}',
         '#mj_panel .sw.on:after{left:18px}',
         '#mj_panel select{background:#2a3040;color:#e9edf5;border:1px solid #3b4356;border-radius:6px;font-size:11.5px;padding:1px 3px;max-width:84px}',
+        '#mj_panel input{flex:0 0 46px;width:46px;background:#2a3040;color:#e9edf5;border:1px solid #3b4356;border-radius:6px;',
+        'font-size:11.5px;padding:1px 3px;text-align:center;-moz-appearance:textfield}',
+        '#mj_panel input::-webkit-outer-spin-button,#mj_panel input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}',
         '#mj_panel .btns{display:flex;gap:5px;margin-top:8px}',
         '#mj_panel .btns button{flex:1;padding:6px 0;border:0;border-radius:7px;font-size:11.5px;color:#fff;cursor:pointer;background:#3a4256}',
         '#mj_panel .btns button.p{background:linear-gradient(135deg,#ff7a45,#ff5c2b)}',
@@ -86,7 +92,7 @@
     var root = el('div');
     root.id = 'mj_panel';
     root.innerHTML =
-        '<div class="hd"><div><b>麻友消消消</b> <i>v1.1</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
+        '<div class="hd"><div><b>麻友消消消</b> <i>v1.2</i></div><a href="javascript:void(0)" data-x="1">×</a></div>' +
         '<div class="bd">' +
         '<div class="sec">状态</div>' +
         '<div class="row"><span>引擎</span><b id="mj_phase">待机</b></div>' +
@@ -99,7 +105,10 @@
         '<div class="row"><span>优先吃道具（时钟/闪电）</span><div class="sw" data-k="eatPickup"></div></div>' +
         '<div class="row"><span>优先消主播头像牌</span><div class="sw" data-k="pickWeekly"></div></div>' +
         '<div class="row"><span>自动点结算/领取</span><div class="sw" data-k="autoPopup"></div></div>' +
+        '<div class="row"><span>自动下一关</span><div class="sw" data-k="autoNext"></div></div>' +
         '<div class="row"><span>无限复活（次数归零）</span><div class="sw" data-k="autoRevive"></div></div>' +
+        '<div class="row"><span>开局自动清场</span><input id="mj_clearSec" type="number" min="1" max="180" step="1">' +
+        '<div class="sw" data-k="autoClear"></div></div>' +
         '<div class="sec">数值</div>' +
         '<div class="row"><span>锁时间（倒计时不扣）</span><div class="sw" data-k="lockTime"></div></div>' +
         '<div class="row"><span>收集槽容量</span><select id="mj_slotSel">' +
@@ -223,6 +232,8 @@
         if (ss) { ss.value = String(cfg.slot); }
         var is = document.getElementById('mj_intSel');
         if (is) { is.value = String(cfg.interval); }
+        var cs = document.getElementById('mj_clearSec');
+        if (cs) { cs.value = String(cfg.autoClearSec); }
     }
 
     root.addEventListener('click', function (ev) {
@@ -244,6 +255,12 @@
         var id = ev.target && ev.target.id;
         if (id === 'mj_slotSel') { cfg.slot = Number(ev.target.value) || 7; persist(); push(); }
         if (id === 'mj_intSel') { cfg.interval = Number(ev.target.value) || 220; persist(); push(); }
+        if (id === 'mj_clearSec') {
+            var v = Math.max(1, Math.min(180, Math.floor(Number(ev.target.value) || 10)));
+            cfg.autoClearSec = v;
+            ev.target.value = String(v);
+            persist(); push();
+        }
     });
 
     root.addEventListener('click', function (ev) {
@@ -280,7 +297,9 @@
             if (q('mj_phase')) { q('mj_phase').textContent = '引擎未注入'; }
             return;
         }
-        if (q('mj_phase')) { q('mj_phase').textContent = stt.phase || '-'; }
+        if (q('mj_phase')) {
+            q('mj_phase').textContent = (stt.phase || '-') + (stt.autoClearIn >= 0 ? ' · ' + stt.autoClearIn + 's' : '');
+        }
         if (q('mj_lv')) { q('mj_lv').textContent = stt.hasSession ? ('第' + stt.level + '关 / ' + stt.remainingSec + 's') : '-'; }
         if (q('mj_slot')) { q('mj_slot').textContent = stt.hasSession ? (stt.slot + ' / ' + stt.board + '张') : '-'; }
         if (q('mj_sp')) { q('mj_sp').textContent = stt.hasSession ? (stt.special || '-') : '-'; }

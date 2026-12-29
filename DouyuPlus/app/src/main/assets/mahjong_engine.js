@@ -48,6 +48,9 @@
         autoRevive: false,   // 流程：无限复活
         eatPickup: true,     // 流程：优先吃掉时钟/闪电等道具牌（不点就白躺在盘上）
         pickWeekly: true,    // 流程：优先消主播头像牌（weekly，单张即消并记周任务）
+        autoNext: false,     // 流程：通关后自动点结算页的「下一关 / 继续」
+        autoClear: false,    // 流程：开局 N 秒后自动一键清场
+        autoClearSec: 10,    // 流程：上面的 N
         lockTime: false,     // 数值：锁时间
         slot: 7,             // 数值：收集槽容量
         interval: 220        // 数值：出牌间隔 ms
@@ -66,6 +69,9 @@
         lastPick: 0,
         lastPopup: 0,
         lastRevive: 0,
+        lastNext: 0,
+        levelStartAt: 0,     // 当前 session 开工时刻（开局自动清场计时用）
+        autoClearedFor: null,// 已自动清过场的 session 对象
         picks: 0,
         clears: 0,
         clicks: 0,
@@ -251,9 +257,9 @@
     }
 
     /* ---------------- 一键清场（含道具牌与主播头像牌） ---------------- */
-    function clearBoard() {
-        var ctl = findController();
-        var s = ctl && ctl.session;
+    function clearBoard(session) {
+        var ctl = findController() || st.ctl;
+        var s = session || (ctl && ctl.session) || st.session;
         if (!s) { return '没有正在进行的关卡'; }
         var snap;
         try { snap = s.snapshot(); } catch (e) { return '读状态失败：' + (e && e.message); }
@@ -393,6 +399,78 @@
         }
     }
 
+    /* ---------------- 结算页按钮：自动下一关 ---------------- */
+    // 结算 UI 挂在控制器 options.uiNode 的 PopView 下（同 resultPopupOpened 的判定路径），
+    // 节点名 WinPopLevelPass / WinPopLoseByTimer / WinPopCollectorFull，按钮是 cc.Button。
+    function popViewNode() {
+        var ctl = st.ctl || findController();
+        var ui = ctl && ctl.options && ctl.options.uiNode;
+        if (!ui) { return null; }
+        try {
+            if (ui.getChildByName) { return ui.getChildByName('PopView') || ui; }
+        } catch (e) {}
+        return ui;
+    }
+
+    function buttonsUnder(root) {
+        var out = [];
+        if (!root) { return out; }
+        var walk = function (n) {
+            if (!n || n.isValid === false || n.activeInHierarchy === false) { return; }
+            var comps = n.components || n._components || [];
+            for (var i = 0; i < comps.length; i++) {
+                var c = comps[i];
+                var cn = c && c.constructor ? (c.constructor.name || '') : '';
+                if (cn === 'Button' || (c && c.clickEvents)) { out.push(n); break; }
+            }
+            var ch = n.children || [];
+            for (var j = 0; j < ch.length; j++) { walk(ch[j]); }
+        };
+        walk(root);
+        return out;
+    }
+
+    function autoNext() {
+        if (!CFG.engineOn || !CFG.autoNext) { return; }
+        var s = st.session;
+        if (!s) { return; }
+        var r = null;
+        try { r = s.snapshot().result; } catch (e) { return; }
+        if (!r || r.outcome !== 'success') { return; }
+        var now = Date.now();
+        if (now - st.lastNext < 1500) { return; }
+        var pop = popViewNode();
+        if (!pop) { return; }
+        var btns = buttonsUnder(pop);
+        if (!btns.length) { return; }
+        // 只认「下一关 / 继续 / 确定」这类主按钮名，广告、复活、双倍奖励一律不碰
+        var want = /next|continue|confirm|ok/i;
+        var pick = null;
+        for (var i = 0; i < btns.length; i++) {
+            if (want.test(String(btns[i].name || ''))) { pick = btns[i]; break; }
+        }
+        if (!pick && btns.length === 1) { pick = btns[0]; }
+        if (!pick) { st.phase = '结算页 ' + btns.length + ' 个按钮，未识别主按钮'; return; }
+        if (clickNode(pick)) {
+            st.lastNext = now;
+            st.clicks++;
+            log('自动下一关：点「' + (pick.name || '按钮') + '」');
+        }
+    }
+
+    /* ---------------- 开局 N 秒自动清场 ---------------- */
+    function autoClearTick(s, snap) {
+        if (!CFG.engineOn || !CFG.autoClear || !s || !snap) { return; }
+        var sec = Math.max(1, Math.min(180, Math.floor(Number(CFG.autoClearSec) || 0)));
+        if (!sec || !st.levelStartAt) { return; }
+        if (snap.result) { return; }
+        if (st.autoClearedFor === s) { return; }
+        if (Date.now() - st.levelStartAt < sec * 1000) { return; }
+        st.autoClearedFor = s;
+        var r = clearBoard(s);
+        log('开局 ' + sec + 's 自动清场：' + r);
+    }
+
     /* ---------------- 主循环 ---------------- */
     function tickLoop() {
         try {
@@ -407,6 +485,8 @@
                 st.session = ctl.session || null;
                 st.slotApplied = -1;
                 st.timerHooked = null;
+                st.levelStartAt = st.session ? Date.now() : 0;
+                st.autoClearedFor = null;
                 if (st.session) { log('发现关卡 session（第 ' + (st.session.level && st.session.level.levelId) + ' 关）'); }
             }
             var s = st.session;
@@ -424,6 +504,8 @@
             autoStep();
             autoPopup();
             autoRevive();
+            autoClearTick(s, snap);
+            autoNext();
         } catch (e) {
             st.msg = '引擎异常：' + (e && e.message);
         }
@@ -450,6 +532,9 @@
             picks: st.picks,
             clears: st.clears,
             clicks: st.clicks,
+            autoClearIn: (CFG.autoClear && st.levelStartAt && !(snap && snap.result))
+                ? Math.max(0, Math.floor(Number(CFG.autoClearSec) || 0) - Math.floor((Date.now() - st.levelStartAt) / 1000))
+                : -1,
             hasController: !!st.ctl,
             hasSession: !!s,
             log: st.log.slice(-6)
@@ -478,6 +563,14 @@
         log('道具牌类型：' + one.pickup.slice(0, 4).map(function (t) {
             return t.itemId + '=' + (modelTypeOf(st.session, t.itemId) || '?') + '(' + (t.pickup || '-') + ')';
         }).join(' ') + (one.pickup.length ? '' : ' 无'));
+        log('头像牌 itemId：' + (one.weekly.slice(0, 4).map(function (t) { return t.itemId; }).join(' ') || '无'));
+        var pop = popViewNode();
+        if (pop) {
+            var btns = buttonsUnder(pop);
+            log('结算页按钮：' + (btns.length ? btns.slice(0, 6).map(function (n) { return '「' + (n.name || '?') + '」'; }).join(' ') : '当前无按钮'));
+        } else {
+            log('结算页 PopView 未找到（还没进结算页）');
+        }
         return status();
     }
 
@@ -489,7 +582,9 @@
         cfg: CFG,
         status: status,
         probe: probe,
+        step: autoStep,      // 单步（面板/调试用，也用于 node 侧逻辑验证）
         clear: clearBoard,
+        next: autoNext,
         resume: resume,
         log: log,
         _st: st
