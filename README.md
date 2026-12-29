@@ -51,20 +51,34 @@
     `_dealDamage`（伤害倍率 / 秒杀）、`_resolveAttackSpeedMul`（攻速，冷却下限 0.2s）、
     `_updateEnemyMovement`（怪物移速，对 `pathProgress` 增量缩比）、`_checkEnemiesReachedCore`（锁血），
     另有「本关清屏」：抬 `clearScreenBossHp` 后调 `applyClearScreen()`；面板带「探测」导出真实字段。
+- **《麻友消消消》H5 三消助手**（本 fork 自研，无上游脚本可移植）：
+  - 打开斗鱼内「麻友消消消」游戏页自动注入挂机与数值面板；
+  - 该游戏跑在 `www.douyu.com/pages/dy-game-middleware` 壳页的**跨域 iframe**（`chess-res-c.soomigame.com/mjrelease`）里，
+    主 frame 的 `evaluateJavascript` 触达不到子文档，因此走**网络层改写**：拦截 `mjrelease/index.html`
+    文档请求，把脚本内联进 `</body>` 前再返回；
+  - 游戏是 Cocos Creator 3.8.8 的 canvas 三消，页面几乎没有可点 DOM，所以不写 DOM 状态机，
+    直接接管官方运行时 `MatchSession / MatchTimer / MatchCollector / MatchGoal / Match3DController`
+    （类与方法取自官方包 `assets/main/index.393bb.js`，1.2MB 未混淆）；
+  - 自动消除（收集槽已有同名牌 + 棋盘剩余 ≥3 才出手）、自动点结算弹窗、自动复活、锁时间、
+    收集槽扩容（7 / 10 / 12 / 20）、一键清场；
+  - 面板在游戏页右侧，收起为「消消消设置」胶囊；配置存 `localStorage["mj_cfg_v1"]`，数值默认全关。
 
 ---
 
 ## 使用方法
 
+> 本 fork 已在斗鱼 **8.2.7.0** 上实测（上游适配基线为 8.2.1.0）；下载请用**本仓库**的 Releases，
+> 本 fork 的 APK 使用独立签名，与上游 APK 不能互相覆盖安装。
+
 ### 推荐：使用 NPatch 免 Root 注入（无需 Root）
 
-1. 下载斗鱼官方 `8.2.1.0` 安装包与 [Releases](https://github.com/ysl-ovo/DouyuPlus/releases) 中的最新模块 APK；
+1. 下载斗鱼官方 `8.2.1.0` 安装包与 [Releases](https://github.com/light7power/DouyuPlus_H5game/releases) 中的最新模块 APK；
 2. 安装并打开 [NPatch](https://github.com/7723mod/NPatch)；
 3. 选择斗鱼安装包，嵌入 DouyuPlus 模块，配置选择模块并打包安装即可。
 
 ### 方式二：LSPosed 模块（需 Root）
 
-1. 在 [Releases](https://github.com/ysl-ovo/DouyuPlus/releases) 下载并安装模块；
+1. 在 [Releases](https://github.com/light7power/DouyuPlus_H5game/releases) 下载并安装模块；
 2. 打开 LSPosed 启用模块，作用域勾选「斗鱼」；
 3. 强行停止斗鱼客户端后重新打开即可生效。
 
@@ -86,8 +100,12 @@ cd DouyuPlus
 ├── DouyuPlus/                # Xposed 模块主工程 (Android Studio / Gradle)
 │   ├── app/src/main/java/io/github/ysl_ovo/douyuplus/
 │   │   ├── HookEntry.java    # 模块入口
-│   │   └── hooks/            # 核心 Hook 逻辑 (画质、弹幕、去广告、防更新等)
+│   │   └── hooks/            # 核心 Hook（画质、弹幕、去广告、防更新）
+│   │                         # + H5ScriptInjector / H5HtmlRewriter 注入层
+│   │                         # + MagicKnight / Watermelon / GuardFish / Mahjong 四款小游戏
+│   ├── app/src/main/assets/  # 注入到小游戏页面的脚本（*.js，面板与引擎数值层）
 │   └── gradlew               # Gradle 编译 Wrapper
+├── docs/                     # Release 正文与说明
 └── .github/workflows/        # GitHub Actions 自动化 CI 构建工作流
 ```
 
